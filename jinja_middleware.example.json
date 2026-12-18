@@ -1,0 +1,7 @@
+{
+  "enabled": true,
+  "system_preamble": "",
+  "outbound_replace": [],
+  "inbound_replace": [],
+  "extra_codex_args": []
+}
