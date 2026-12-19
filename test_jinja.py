@@ -138,6 +138,150 @@ class Behavior(unittest.TestCase):
                 dag.run("test", "model")
         self.assertEqual(len(list((self.base / "plugins").iterdir())), 1)
 
+    def test_plain_worker_ignores_inherited_chat_flags(self):
+        spec = self.base / "brief.json"
+        spec.write_text('{"task": "a brief"}')
+        events = [
+            {
+                "type": "item.completed",
+                "item": {"type": "agent_message", "text": '{"brief.txt": "done"}'},
+            },
+            {"type": "turn.completed"},
+        ]
+        with (
+            patch.dict(os.environ, {"JINJA_CODEX_ARGS": '["--enable","apps"]'}),
+            patch.object(dag.sp, "Popen") as popen,
+        ):
+            worker = popen.return_value.__enter__.return_value
+            worker.returncode = 0
+            worker.communicate.return_value = (
+                "\n".join(map(json.dumps, events)).encode(),
+                None,
+            )
+            result = dag.generate(spec.read_text(), self.base, "m")
+            self.assertEqual(json.loads(result), {"brief.txt": "done"})
+            self.assertIn("-Worker", popen.call_args.args[0])
+            self.assertNotIn("JINJA_CODEX_ARGS", popen.call_args.kwargs["env"])
+        with patch.object(dag, "generate", return_value=result):
+            self.assertIn("verify.py exit 0", dag.run(str(spec), "m"))
+
+    def test_dag_input_routing(self):
+        plan = '{"tasks": [], "fields": {}}'
+        with (
+            patch.object(dag, "run_plan", return_value="verified") as run,
+            patch.object(dag, "generate", side_effect=AssertionError),
+        ):
+            self.assertEqual(dag.run(plan, "m"), "verified")
+            self.assertEqual(run.call_args.args[0], plan)
+            self.assertFalse(run.call_args.args[1].exists())
+            with self.assertRaisesRegex(RuntimeError, "not found"):
+                dag.run(f'"{self.base / "missing plan.json"}"', "m")
+            with self.assertRaisesRegex(RuntimeError, "Invalid JSON"):
+                dag.run('{"tasks":', "m")
+            with self.assertRaisesRegex(RuntimeError, "Remove credentials"):
+                dag.run('{"tasks": [], "fields": {}, "password": ""}', "m")
+            run.assert_called_once()
+
+    def test_dag_plan(self):
+        home = self.base / "packer"
+        python = home / ".venv/Scripts/python.exe"
+        python.parent.mkdir(parents=True)
+        for path in (python, home / "normalizer.py", home / "dispatch.py"):
+            path.touch()
+        plan = self.base / "sample plan.json"
+        plan.write_text('{"tasks": [], "fields": {}}')
+        order = ["ingest_stage", "finalize_stage"]
+        temporary = []
+        reports = [
+            {
+                "bundle": name,
+                "status": "accepted",
+                "before": {"exit": 1},
+                "worker": {"exit": 0},
+                "after": {"exit": 0},
+                "cleaned": True,
+                "violations": [],
+                "codex": {
+                    "flags": ["--strict-config", "--ephemeral"],
+                    "dropped": [],
+                    "settings": {
+                        "features": {"memories": False},
+                        "memories": {
+                            "use_memories": False,
+                            "generate_memories": False,
+                            "dual_write": False,
+                            "disable_on_external_context": True,
+                        },
+                    },
+                },
+            }
+            for name in order
+        ]
+
+        def invoke(argv, **kwargs):
+            self.assertEqual(argv[:2], [python, "-B"])
+            self.assertEqual(kwargs["cwd"], home)
+            if argv[2] == home / "normalizer.py":
+                self.assertEqual(argv[3].read_text(), plan.read_text())
+                self.assertEqual(argv[6:8], ["--alias-style", "dto"])
+                temporary.append(argv[3].parent)
+                argv[5].write_text("{}")
+                if "--export-bundles" in argv:
+                    for name in reversed(order):
+                        (argv[-1] / name).mkdir(parents=True)
+                return dag.sp.CompletedProcess(argv, 0, json.dumps({"order": order}))
+            self.assertEqual(argv[2], home / "dispatch.py")
+            self.assertEqual([p.name for p in argv[3:5]], order)
+            self.assertEqual(
+                argv[5:],
+                ["--auth-home", Path.home() / ".codex-desktop", "--model", "m"],
+            )
+            for folder in argv[3:5]:
+                (folder / "worker.py").write_text("raise AssertionError('imported')")
+            return dag.sp.CompletedProcess(argv, 0, "\n".join(map(json.dumps, reports)))
+
+        with (
+            patch.dict(os.environ, {"DAG_PACKER_HOME": str(home)}),
+            patch.object(dag.sp, "run", invoke),
+            patch.object(dag, "generate", side_effect=AssertionError),
+        ):
+            self.assertIn("dispatch.py exit 0", dag.run(f'"{plan}"', "m"))
+            (dest,) = (self.base / "plugins").iterdir()
+            self.assertEqual(
+                {p.name for p in dest.iterdir()},
+                {"ingest_stage.py", "finalize_stage.py", "alias_map.json"},
+            )
+            good = reports[0]
+            settings = good["codex"]["settings"]
+            active = {**settings["memories"], "generate_memories": True}
+            for change in [
+                {
+                    "codex": {
+                        **good["codex"],
+                        "settings": {**settings, "memories": active},
+                    }
+                },
+                {"status": "worker_failed"},
+                {"cleaned": False},
+                {"violations": [{"path": "verify_worker.py"}]},
+                {"bundle": "finalize_stage"},
+                {"codex": {**good["codex"], "dropped": ["memories.use_memories"]}},
+                {"codex": {**good["codex"], "flags": []}},
+            ]:
+                reports[0] = {**good, **change}
+                with self.assertRaises(RuntimeError):
+                    dag.run(str(plan), "m")
+            reports[:] = [good]
+            with self.assertRaises(RuntimeError):
+                dag.run(str(plan), "m")
+            with (
+                patch.dict(os.environ, {"DAG_PACKER_HOME": str(home / "missing")}),
+                self.assertRaisesRegex(RuntimeError, "DAG_PACKER_HOME"),
+            ):
+                dag.run(str(plan), "m")
+            self.assertEqual(list(dest.parent.iterdir()), [dest])
+            self.assertFalse(any(folder.exists() for folder in temporary))
+
     @patch.dict(os.environ, {"TERM": "xterm-256color", "FORCE_COLOR": "1"})
     def test_animated_stream(self):
         import io

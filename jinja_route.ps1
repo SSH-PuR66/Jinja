@@ -41,7 +41,12 @@ if ($Stream) {
 } else {
     if ($Worker) {
         if ($Route -ne "chatgpt") { throw "Worker must start a new desktop session" }
-        $cliArgs += "--ephemeral"
+        $cliArgs += @(
+            "--ephemeral",
+            "-c", "features.memories=false",
+            "-c", "memories.use_memories=false",
+            "-c", "memories.generate_memories=false"
+        )
     }
     $cliArgs += @("--json","--skip-git-repo-check","-")
 }

@@ -10,9 +10,9 @@ Jinja is a Windows chat client for Codex. **Tab** swaps between ChatGPT and an o
 
 Type `/devil` if the ghost looks a little too well behaved.
 
-![Animated example of a streaming reply in both themes](assets/demo.gif)
+![Jinja switches to Hellfire on GPT-6.3 Astra, streams a staging review, ranks three fixes, then shows isolated workers and local status](assets/demo.gif)
 
-*Illustrated demo. The mascots come from the terminal renderer. The conversation is scripted.*
+*Scripted demo using Jinja’s terminal mascots. The staging host, findings and `review.json` plan are fictional. Playing the animation makes no requests to the host.*
 
 ## Get it running
 
@@ -69,9 +69,14 @@ Preamble text goes at the front of your user message. Rules run in order on lite
 
 ### Local extras
 
-**`/dag`** takes a prompt or a path to a text, Markdown or JSON spec. Try `/dag write hello.txt containing hello world`. This uses your desktop account and the selected model, even from the other tab. The spec goes to the model. Keep private data out of it.
+**`/dag`** uses your desktop sign-in even from the other tab. Keep private data out of prompts and specs.
 
-One ephemeral read-only worker returns a file bundle. A separate local Python process checks file names, sizes, UTF-8, Python syntax and JSON structure. Passing files land in a fresh `plugins/dag_*` folder. Read them before use. These checks don't prove correctness, and Jinja never imports the bundle.
+- For a single task, try `/dag write hello.txt containing hello world` or pass a text, Markdown or JSON brief. One ephemeral read-only worker returns a bundle. A separate Python process checks file names, sizes, UTF-8, Python syntax and JSON structure.
+- For a structured JSON plan, install **dag-packer** separately with its Windows virtual environment. Place the checkout next to Jinja or set `DAG_PACKER_HOME` to its directory before launching Jinja. To run the packer’s example, enter `/dag "..\dag-packer\sample.json"` from the Jinja directory.
+
+Jinja asks `normalizer.py` for the dependency order and exports DTO bundles. Then `dispatch.py` runs each worker with a disposable Codex home and memory off. The verifier must fail before the change and pass afterward. Jinja checks every report for acceptance, cleanup and protected-file violations before saving the handlers and alias map.
+
+Both paths save results in a fresh `plugins/dag_*` directory. Jinja never imports them. Read the files before use.
 
 **`/nb`**, **`/app`** and **`/scan`** are optional adapters for a separately installed `nb.cmd` beside Jinja. They run local commands directly, outside chat. The companion app and its data aren't included. Commands can cause real changes in that app.
 

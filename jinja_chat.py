@@ -403,6 +403,7 @@ def main():
                     "  /mw status | on | off | reload | sync-proxy\n"
                     "  /nb <args> · /app · /scan <args>     Local commands\n"
                     "  /dag <prompt or spec file>    Desktop worker, verified bundle\n"
+                    "  /dag plan.json    Isolated workers for a dag-packer plan\n"
                     "  Tab or /switch   Change account without sending your draft\n"
                     "  /models   List models    /model NAME   Select    Alt+Enter   New line\n"
                     "  /chatgpt   Desktop login     /grants   org_proxy\n"

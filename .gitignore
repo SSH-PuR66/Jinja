@@ -10,6 +10,8 @@ __pycache__/
 *.bak
 plugins/
 jinja_middleware.json
+proxy_routes.json
+proxy_usage.json
 config.json
 private_map.json
 runtime.json
