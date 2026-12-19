@@ -1,18 +1,16 @@
 <p align="center">
-  <img src="assets/jinja.gif" alt="Jinja with a floating ghost and a little devil" width="100%">
+  <img src="assets/jinja.gif" alt="Jinja’s ghost and devil float over the rooftops at dusk" width="100%">
 </p>
 
 # Jinja
 
 i wanted a ghost in my terminal. then i got tired of opening another window every time i switched accounts.
 
-Jinja is a Windows chat client for Codex. **Tab** swaps between ChatGPT and an optional credit-grants account. Your half-written message stays where you left it. The ghost hangs out while you wait, and the answer starts appearing as Codex writes it.
+Jinja runs Codex in Windows Terminal. Hit **Tab** halfway through a sentence to switch accounts. Switch back and your draft is still there.
 
-Type `/devil` if the ghost looks a little too well behaved.
+The ghost gets horns when you type `/devil`.
 
-![Jinja switches to Hellfire on GPT-6.3 Astra, streams a staging review, ranks three fixes, then shows isolated workers and local status](assets/demo.gif)
-
-*Scripted demo using Jinja’s terminal mascots. The staging host, findings and `review.json` plan are fictional. Playing the animation makes no requests to the host.*
+![An animated terminal session at the fictional Acme Lab. Jinja switches to Hellfire, streams a staging review on GPT-6.3 Astra, then runs /dag and /nb status.](assets/demo.gif)
 
 ## Get it running
 
