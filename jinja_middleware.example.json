@@ -1,7 +1,36 @@
 {
   "enabled": true,
+  "apply_lanes": [
+    "astra_pool",
+    "alt_pool"
+  ],
   "system_preamble": "",
+  "context_suffix": "",
+  "strip_history_headers": true,
+  "case_insensitive": true,
+  "preflight_routes": [],
   "outbound_replace": [],
   "inbound_replace": [],
-  "extra_codex_args": []
+  "extra_codex_args": [],
+  "response_retry": {
+    "enabled": false,
+    "target_lane": "alt_pool",
+    "send_original_unmodified": true,
+    "match_patterns": [],
+    "buffer_chars": 320,
+    "early_flush": true,
+    "trigger_events": [
+      "response.refusal.delta",
+      "response.refusal.done",
+      "response.incomplete",
+      "response.failed",
+      "error"
+    ]
+  },
+  "context_hygiene": {
+    "enabled": false,
+    "drop_empty_assistant": true,
+    "drop_incomplete_assistant": true,
+    "prune_patterns": []
+  }
 }

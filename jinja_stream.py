@@ -1,4 +1,4 @@
-"""One Codex stdio server per turn. Only assistant deltas reach the renderer."""
+"""One Codex stdio server per turn. Answers and public summaries stay separate."""
 
 import json
 import os
@@ -10,6 +10,33 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+
+
+class Summary:
+    """Collect published summary parts in arrival order for a single turn."""
+
+    def __init__(self, emit):
+        self.emit = emit
+        self.parts = {}
+
+    def append(self, item, index, delta, *, snapshot=False):
+        if self.emit is None or not isinstance(delta, str) or not delta:
+            return
+        if not isinstance(item, str) or not isinstance(index, int):
+            return
+        key = (item, index)
+        if snapshot:
+            old = self.parts.get(key, "")
+            if not delta.startswith(old) or delta == old:
+                return
+            delta = delta[len(old):]
+        self.parts[key] = self.parts.get(key, "") + delta
+        self.emit("\n\n".join(self.parts.values()))
+
+    def reset(self):
+        self.parts.clear()
+        if self.emit is not None:
+            self.emit("")
 
 
 def command(route, model):
@@ -43,13 +70,22 @@ def stop(proc):
         )
 
 
-def stream(route, model, prompt, thread, extra, emit, failure):
+def stream(route, model, prompt, thread, extra, emit, failure, *, on_summary=None, workspace=None, record=None, effort="medium"):
     env = dict(os.environ, JINJA_CODEX_ARGS=json.dumps(extra))
+    if workspace is not None:
+        if route != "chatgpt" or thread or not workspace.is_absolute() or not workspace.is_dir():
+            raise RuntimeError("A write task requires a fresh Desktop turn in an existing local folder.")
+        # Don't inherit other providers' credentials, private sessions or chat overrides.
+        keep = {"APPDATA", "COMPUTERNAME", "COMSPEC", "HOME", "HOMEDRIVE", "HOMEPATH",
+                "LOCALAPPDATA", "NUMBER_OF_PROCESSORS", "OS", "PATH", "PATHEXT", "PROCESSOR_ARCHITECTURE",
+                "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PSMODULEPATH",
+                "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "USERDOMAIN", "USERNAME", "USERPROFILE", "WINDIR"}
+        env = {k: v for k, v in env.items() if k.upper() in keep}
     events = queue.Queue()
     diagnostics = bytearray()
     proc = sp.Popen(
-        command(route, model) + ["-Stream"],
-        cwd=ROOT,
+        command(route, model) + ["-Stream", "-Effort", effort] + (["-Workspace"] if workspace else []),
+        cwd=workspace or ROOT,
         env=env,
         stdin=sp.PIPE,
         stdout=sp.PIPE,
@@ -84,7 +120,11 @@ def stream(route, model, prompt, thread, extra, emit, failure):
     for reader in readers:
         reader.start()
     pieces = {}
-    deadline = time.monotonic() + 150
+    starts = {}
+    summary = Summary(on_summary)
+    turn_id = None
+    idle = 86400 if effort == "persistent" else 150
+    deadline = time.monotonic() + idle
     try:
         send(
             {
@@ -125,11 +165,13 @@ def stream(route, model, prompt, thread, extra, emit, failure):
             if ev.get("id") == 1:
                 send({"method": "initialized", "params": {}})
                 args = {
-                    "cwd": str(ROOT),
+                    "cwd": str(workspace or ROOT),
                     "model": model,
                     "sandbox": "read-only",
                     "approvalPolicy": "never",
                 }
+                if workspace is not None:
+                    args.update(sandbox="workspace-write", ephemeral=True)
                 if thread:
                     args["threadId"] = thread
                 send(
@@ -141,6 +183,8 @@ def stream(route, model, prompt, thread, extra, emit, failure):
                 )
             elif ev.get("id") == 2:
                 result = ev["result"]
+                if result.get("model", model) != model:
+                    raise RuntimeError("Codex selected a different model. Turn stopped.")
                 thread = result["thread"]["id"]
                 send(
                     {
@@ -148,24 +192,59 @@ def stream(route, model, prompt, thread, extra, emit, failure):
                         "method": "turn/start",
                         "params": {
                             "threadId": thread,
+                            "effort": effort,
                             "model": model,
                             "input": [{"type": "text", "text": prompt}],
+                            **({"cwd": str(workspace), "sandboxPolicy": {
+                                "type": "workspaceWrite", "writableRoots": [str(workspace)],
+                                "networkAccess": False, "excludeTmpdirEnvVar": True,
+                                "excludeSlashTmp": True,
+                            }} if workspace is not None else {}),
+                            **({"summary": "detailed"} if on_summary is not None else {}),
                         },
                     }
                 )
-            elif p.get("threadId") != thread:
+            elif ev.get("id") == 3:
+                turn_id = (ev.get("result") or {}).get("turn", {}).get("id")
+            elif (
+                thread is None
+                or p.get("threadId") != thread
+                or (turn_id and p.get("turnId", turn_id) != turn_id)
+            ):
                 continue
+            if method and method.startswith("item/"):
+                deadline = time.monotonic() + idle
+            if method == "item/started" and record:
+                starts[p["item"]["id"]] = time.monotonic()
+            if method == "item/completed" and record:
+                item = p.get("item", {})
+                if item.get("type") in ("commandExecution", "fileChange", "collabAgentToolCall", "mcpToolCall"):
+                    duration = item.get("durationMs")
+                    began = starts.pop(item.get("id"), None)
+                    if duration is None and began is not None:
+                        duration = round(1000 * (time.monotonic() - began))
+                    record(item["type"], item.get("exitCode"), duration)
+            if method == "item/reasoning/summaryTextDelta":
+                summary.append(
+                    p.get("itemId", ""), p.get("summaryIndex", 0), p.get("delta")
+                )
+                deadline = time.monotonic() + idle
             elif method == "item/agentMessage/delta":
                 key = p["itemId"]
                 pieces[key] = pieces.get(key, "") + p["delta"]
                 emit("\n\n".join(pieces.values()))
-                deadline = time.monotonic() + 150
+                deadline = time.monotonic() + idle
+            elif method == "item/completed" and p["item"]["type"] == "reasoning":
+                item = p["item"]
+                if isinstance(item.get("summary"), list):
+                    for index, text in enumerate(item["summary"]):
+                        summary.append(item.get("id", ""), index, text, snapshot=True)
             elif method == "item/completed" and p["item"]["type"] == "agentMessage":
                 item = p["item"]
                 pieces[item["id"]] = item["text"]
             elif method == "turn/completed":
                 turn = p["turn"]
-                if turn["status"] != "completed" or not any(pieces.values()):
+                if turn["status"] != "completed" or turn.get("error") or not any(pieces.values()):
                     return failure(
                         b"", json.dumps(turn.get("error")).encode(), 1, thread
                     )

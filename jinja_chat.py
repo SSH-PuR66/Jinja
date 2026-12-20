@@ -10,6 +10,7 @@ from pathlib import Path
 from prompt_toolkit import PromptSession
 from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
 from prompt_toolkit.formatted_text import HTML
+from prompt_toolkit.history import InMemoryHistory
 from prompt_toolkit.key_binding import KeyBindings
 from rich.console import Console, Group
 from rich.live import Live
@@ -19,7 +20,10 @@ from rich.text import Text
 import jinja_dag
 import jinja_local
 import jinja_middleware as mw
+import jinja_proxy
 import jinja_stream
+import jinja_tasks
+import jinja_effort as efforts
 from jinja_ghost import flag
 
 console = Console(highlight=False)
@@ -42,7 +46,7 @@ def intro():
     else:
         console.print(flag(0, width, height, mono, devil))
     console.print(
-        "  /devil · /ghost     Tab ⇄ account     /models     /help\n", style="dim"
+        "  /devil · /ghost     Tab ⇄ lane     /routes     /help\n", style="dim"
     )
 
 
@@ -61,7 +65,26 @@ def clean(text):
 
 
 ROOT = Path(__file__).resolve().parent
+# Accounts driven by a local Codex process.
 NAMES = {"chatgpt": "ChatGPT", "grants": "Credit grants / org_proxy"}
+# Tabs served by sse-dev-proxy, and the lane each one uses.
+LANES = {"astra": "astra_pool", "alt": "alt_pool", "auto": "astra_pool"}
+TITLES = {
+    "auto": "Auto (Astra → Alt)",
+    "astra": "Astra Pool (gpt-6.3-astra)",
+    "alt": "Alt Endpoint",
+    "chatgpt": "ChatGPT Direct",
+    "grants": NAMES["grants"],
+}
+TABS = ("astra", "alt", "chatgpt")  # what Tab cycles through; /grants is reached by name
+
+
+class History(InMemoryHistory):
+    """Up-arrow recall that never keeps a line carrying an API key."""
+
+    def append_string(self, string):
+        if not re.match(r"\s*/(?:alt\s+(?:set|add)|write|edit|append|work|plan|resume)\b", string, re.IGNORECASE):
+            super().append_string(string)
 
 
 def payload(prompt, fresh):
@@ -165,14 +188,18 @@ def select_model(route, state, value):
         raise RuntimeError(
             "Model absent from this account's chat catalog. See /models."
         )
+    if value != state["model"]:
+        state["thread"] = None
     state["model"] = value
     console.print(
         Text(f"  {NAMES[route]} → {value}   ·   /model default to reset", style=mint)
     )
 
 
-def ask(prompt, thread, route, model, emit=lambda text: None):
+def ask(prompt, thread, route, model, emit=lambda text: None, *, on_summary=None, effort=None):
     verify_route(route)
+    if effort:
+        efforts.native(route, model, effort)
     if model not in catalog(route):
         raise RuntimeError("Model unavailable. See /models.")
     cfg = mw.load()
@@ -184,10 +211,62 @@ def ask(prompt, thread, route, model, emit=lambda text: None):
         visible = mw.transform(text, cfg, False)
         emit(clean(visible))
 
+    callbacks = {"effort": effort} if effort else {}
+    if on_summary is not None:
+        callbacks["on_summary"] = lambda text: on_summary(
+            clean(mw.transform(text, cfg, False))
+        )
     tid, answer = jinja_stream.stream(
-        route, model, data, thread, extra, preview, decode_reply
+        route, model, data, thread, extra, preview, decode_reply, **callbacks
     )
     return tid, clean(mw.transform(answer, cfg, False))
+
+
+def ask_lane(
+    prompt, state, lane, emit=lambda text: None, *, on_summary=None, routing=None
+):
+    """One turn through the proxy, which applies the middleware itself."""
+    question = {"role": "user", "content": payload(prompt, False)}
+    options = {"effort": state["effort"]} if "effort" in state else {}
+    if isinstance(emit, TurnPreview):
+        options["on_route"] = emit.route
+    if on_summary is not None:
+        options["on_summary"] = lambda text: on_summary(clean(text))
+    if routing is not None:
+        options["routing"] = routing
+    # Only replay a stateless text turn, once, on the very same lane.
+    messages = [*state["history"], question]
+    for attempt in range(2):
+        try:
+            answer, info = jinja_proxy.stream(lane, messages, lambda text: emit(clean(text)), **options)
+            break
+        except jinja_proxy.ProxyError as exc:
+            delay = getattr(exc, "retry_delay", None)
+            if attempt or routing != "strict" or (delay is None and exc.code not in {
+                    "transport", "timeout", "stream_interrupted", "server_error", "overloaded"}):
+                raise
+            emit("")
+            if on_summary:
+                on_summary("")
+            time.sleep(delay if delay is not None else 0.25)
+    # The marker is for the reader, not for the model's next turn.
+    said = {"role": "assistant", "content": jinja_proxy.MARKER.sub("", answer)}
+    if info.get("note") != "refusal":
+        state["history"] += [question, said]
+    return clean(answer), info
+
+
+def tab_label(route, state):
+    return provider_label(route, state) + " · " + state.get("effort", "medium")
+
+
+def provider_label(route, state):
+    if route == "auto":
+        return TITLES[route] + " · " + state.get("served", "gpt-6.3-astra")
+    if route == "astra":
+        return TITLES[route]
+    model = jinja_proxy.active_alt() if route == "alt" else state["model"]
+    return TITLES[route] + " · " + clean(model or "not set, see /alt set")
 
 
 def decode_reply(out, err, code, thread):
@@ -247,45 +326,144 @@ def decode_reply(out, err, code, thread):
     )
 
 
+class TurnPreview:
+    """Two display channels, scoped to one turn and never part of the prompt."""
+
+    def __init__(self):
+        self.answer = self.notes = self.served = ""
+        self.live = None
+
+    def route(self, info):
+        self.served = clean(" / ".join(str(info[k]) for k in ("lane", "route", "model") if info.get(k)))
+        if self.live:
+            self.live.refresh()
+
+    def __call__(self, text):
+        first = not self.answer
+        self.answer = text
+        if self.live and (first or not text):
+            self.live.refresh()
+
+    def summary(self, text):
+        first = not self.notes
+        self.notes = text
+        if self.live and (first or not text):
+            self.live.refresh()
+
+    def block(self, limit=None):
+        width = max(1, console.width - 4)
+        value = self.notes if limit is None else self.notes[-limit * width :]
+        lines = Text(value).wrap(console, width, overflow="fold")
+        block = Text("  Reasoning summary", style="bold " + violet)
+        for row in lines if limit is None else lines[-limit:]:
+            block.append("\n  │ ", style=violet)
+            block.append(row.plain, style="not bold dim default")
+        return block
+
+
 def animate(label, action):
     start = time.monotonic()
-    latest = [""]
+    preview = TurnPreview()
 
     def view():
         elapsed = time.monotonic() - start
         frame = 0 if os.getenv("JINJA_NO_ANIMATION") else int(elapsed * 10) % 16
-        width = console.width
-        avatar = flag(
-            frame,
-            width,
-            min(20, console.height),
-            not console.color_system or console.no_color,
-            devil,
-        )
+        width, height = console.width, console.height
         status = Text(
-            f"  {label}  ·  {'writing' if latest[0] else 'thinking'}  {elapsed:.1f}s",
+            f"  {preview.served or label}  ·  {'writing' if preview.answer else 'thinking'}  {elapsed:.1f}s",
             style=mint,
+            no_wrap=True,
+            overflow="ellipsis",
         )
-        # Keep the mascot visible even during long answers.
-        tail = "\n".join(latest[0][-max(60, (width - 2) * 5) :].splitlines()[-5:])
-        return Group(avatar, status, Text(tail))
+        # Reserve space for both channels before adding the animated mascot.
+        parts = []
+        if height >= (22 if preview.notes else 18):
+            parts.append(
+                flag(
+                    frame, width, 20, not console.color_system or console.no_color, devil
+                )
+            )
+        parts.append(status)
+        if preview.notes:
+            parts.append(preview.block(min(3, max(1, height // 3 - 1))))
+        if preview.answer:
+            lines = Text(preview.answer[-max(60, width * 5) :]).wrap(console, width)
+            parts.extend(lines[-min(5, max(1, height // 2 - 1)) :])
+        return Group(*parts)
 
-    def update(text):
-        latest[0] = text
+    if console.is_terminal:
+        with Live(
+            console=console, get_renderable=view, refresh_per_second=10, transient=True
+        ) as live:
+            preview.live = live
+            live.refresh()
+            result = action(preview)
+            live.refresh()
+    else:
+        result = action(preview)
+    if preview.notes:
+        console.print(preview.block())
+    return result
 
-    if not console.is_terminal:
-        return action(update)
-    with Live(
-        console=console, get_renderable=view, refresh_per_second=10, transient=True
-    ) as live:
 
-        def display(text):
-            first = not latest[0]
-            update(text)
-            if first:
-                live.refresh()
+def work(toolkit, task, model, record=None, effort="medium"):
+    """A fresh, explicit Codex write task, available from any tab."""
+    if not task.strip():
+        raise RuntimeError("Use /cd to pick a folder, then /work <task>. Writes directly with Codex Desktop.")
+    folder = toolkit.cwd
+    if folder == Path(folder.anchor) or folder in Path.home().parents or folder == Path.home():
+        raise RuntimeError("Use /cd to choose a project folder for this task.")
+    if jinja_dag.Toolkit(folder).cwd != folder:
+        raise RuntimeError("The selected directory changed.")
+    verify_route("chatgpt")
+    efforts.native("chatgpt", model, effort)
+    if model not in catalog("chatgpt"):
+        raise RuntimeError("Select an available Desktop model.")
 
-        return action(display)
+    def run(emit):
+        return jinja_stream.stream(
+            "chatgpt", model, task, None, [], lambda s: emit(clean(s)), decode_reply,
+            on_summary=lambda s: emit.summary(clean(s)), workspace=folder, record=record, effort=effort,
+        )
+
+    console.print(Text(f"Desktop write task · {folder}", style=mint))
+    _, answer = animate("Desktop write task", run)
+    return clean(answer)
+
+
+def edit_file(toolkit, tail, route, state):
+    """One explicit file per turn. Neither its text nor the proposal enters chat history."""
+    parts = re.fullmatch(r'\s*(?:"([^"]+)"|(\S+))\s+(.+)', tail, re.DOTALL)
+    if not parts:
+        raise RuntimeError('Use /edit "path" change to make. Sends that file to this tab.')
+    path, original = toolkit.edit_source(parts[1] or parts[2])
+    request = json.dumps({"file": Path(path).name, "text": original, "change": parts[3]}, ensure_ascii=False)
+    task = "Edit the supplied file. Return only a JSON object with the complete new file in text. No tools.\n" + request
+
+    def propose(emit):
+        if route in LANES:
+            answer, info = ask_lane(
+                task, {"history": [], "effort": state.get("effort", "medium")}, LANES[route], emit,
+                on_summary=emit.summary, routing="auto" if route == "auto" else "strict",
+            )
+            return jinja_proxy.MARKER.sub("", answer), info["lane"] + "/" + info["route"]
+        _, answer = ask(task, None, route, state["model"], emit, on_summary=emit.summary, effort=state.get("effort", "medium"))
+        return answer, route
+
+    answer, served = animate("Editing " + Path(path).name, propose)
+    fenced = re.fullmatch(r"\s*```(?:json)?\s*(.+?)\s*```\s*", answer, re.DOTALL)
+    try:
+        result = json.loads(fenced[1] if fenced else answer)
+        if not isinstance(result, dict) or set(result) != {"text"} or not isinstance(result["text"], str):
+            raise ValueError
+        replacement = result["text"]
+        if original and not replacement.strip():
+            raise ValueError
+    except (ValueError, TypeError):
+        raise RuntimeError("The editor did not return a complete file. No edit staged.") from None
+    if "\r\n" in original and "\n" not in original.replace("\r\n", ""):
+        replacement = replacement.replace("\r\n", "\n").replace("\n", "\r\n")
+    return "Via " + served + "\n" + toolkit.stage_edit(path, original, replacement)
 
 
 def main():
@@ -293,18 +471,23 @@ def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
     intro()
+    toolkit = None
     tabs = {
         key: {
-            "model": DEFAULTS[key],
+            "model": DEFAULTS.get(key),
+            "effort": "medium",
             "thread": None,
+            "history": [],
             "last": "",
+            "last_answer": "",
             "turns": 0,
             "draft": "",
             "session": None,
         }
-        for key in NAMES
+        for key in TITLES
     }
-    route = "chatgpt"
+    route = TABS[0]
+    step = [1]
     if sys.stdin.isatty() and sys.stdout.isatty():
         keys = KeyBindings()
 
@@ -312,22 +495,31 @@ def main():
         def newline(event):
             event.current_buffer.insert_text("\n")
 
-        @keys.add("tab", eager=True)
-        @keys.add("s-tab", eager=True)
-        def switch(event):
+        def leave(event, direction):
             tabs[route]["draft"] = event.current_buffer.text
+            step[0] = direction
             event.app.exit(result=None)
+
+        @keys.add("tab", eager=True)
+        def forward(event):
+            leave(event, 1)
+
+        @keys.add("s-tab", eager=True)
+        def back(event):
+            leave(event, -1)
 
         for state in tabs.values():
             state["session"] = PromptSession(
-                key_bindings=keys, auto_suggest=AutoSuggestFromHistory()
+                key_bindings=keys,
+                auto_suggest=AutoSuggestFromHistory(),
+                history=History(),
             )
 
     def banner():
-        for key, name in NAMES.items():
+        for key in TABS if route in TABS else (*TABS, route):
             console.print(
                 Text(
-                    (" ● " if key == route else " ○ ") + name + "  ",
+                    (" ● " if key == route else " ○ ") + tab_label(key, tabs[key]) + "  ",
                     style="bold " + mint if key == route else "dim",
                 ),
                 end="",
@@ -337,12 +529,12 @@ def main():
     banner()
     while True:
         state = tabs[route]
-        label = NAMES[route] + " · " + state["model"]
+        label = provider_label(route, state)
         try:
             session = state["session"]
             if session:
                 raw = session.prompt(
-                    HTML(f'<style fg="{mint}"><b>{label} ❯ </b></style>'),
+                    HTML('<style fg="{}"><b>{} ❯ </b></style>').format(mint, label),
                     default=state["draft"],
                 )
                 if raw is not None:
@@ -353,16 +545,66 @@ def main():
             if not msg.strip():
                 continue
             cmd = msg.strip().lower()
-            if cmd in ("/switch", "/chatgpt", "/grants"):
-                route = (
-                    ("grants" if route == "chatgpt" else "chatgpt")
-                    if cmd == "/switch"
-                    else cmd[1:]
-                )
+            if cmd == "/switch" or cmd[1:] in TITLES and cmd[0] == "/":
+                if cmd != "/switch":
+                    route = cmd[1:]
+                elif route in TABS:
+                    route = TABS[(TABS.index(route) + step[0]) % len(TABS)]
+                else:
+                    route = TABS[0]
+                step[0] = 1
                 banner()
                 continue
-            verb, _, tail = msg.strip().partition(" ")
+            verb, _, tail = msg.lstrip().partition(" ")
             verb = verb.lower()
+            if verb not in ("/write", "/append"):
+                tail = tail.rstrip()
+            if verb in ("/forge", "/doctor"):
+                import forge
+                workspace = toolkit.cwd if toolkit else Path.cwd()
+                result = forge.command(workspace, "doctor" if verb == "/doctor" else tail.strip(), state["effort"])
+                console.print(Text(result))
+                continue
+            if verb == "/effort":
+                allowed = efforts.LEVELS
+                if route in LANES:
+                    rows = jinja_proxy.health()["lanes"][LANES[route]]
+                    allowed = tuple(v for v in allowed if any(v in row.get("efforts", efforts.LEVELS) for row in rows))
+                level = efforts.choose(tail.strip(), state["effort"], allowed, console, mint)
+                if route not in LANES:
+                    efforts.native(route, state["model"], level)
+                state["effort"] = level
+                banner()
+                continue
+            if verb == "/history":
+                console.print(Text(jinja_tasks.history(route)))
+                continue
+            if verb in ("/plan", "/resume") or verb in (*jinja_dag.Toolkit.commands, "/edit", "/desktop", "/work"):
+                if toolkit is None:
+                    toolkit = jinja_dag.Toolkit()
+                if verb in ("/work", "/plan", "/resume"):
+                    model = tabs["chatgpt"]["model"]
+                    try:
+                        steps = json.loads(tail) if verb == "/plan" or (
+                            verb == "/resume" and tail.startswith("[")) else [tail]
+                    except ValueError:
+                        raise RuntimeError("Expected a JSON array of quoted steps.") from None
+                    if not isinstance(steps, list) or any(not isinstance(step, str) or clean(step) != step for step in steps):
+                        raise RuntimeError("Remove credentials or control characters from task steps.")
+                    result = jinja_tasks.execute(
+                        route, toolkit.cwd, model, steps,
+                        lambda task, record: work(toolkit, task, model, record, state["effort"]), verb == "/resume")
+                    result += "\n" + jinja_tasks.history(route).splitlines()[0]
+                elif verb == "/desktop":
+                    result = jinja_local.desktop(tail, toolkit.cwd)
+                elif verb == "/edit":
+                    result = edit_file(toolkit, tail, route, state)
+                else:
+                    result = toolkit.run(verb, tail, state["last_answer"])
+                    if verb == "/plugins":
+                        result += "\n/edit  /work  /desktop  /dag  /nb  /app  /scan"
+                console.print(Text(clean(result), style=mint, no_wrap=False))
+                continue
             if verb in ("/ghost", "/devil"):
                 devil = verb == "/devil"
                 mint, violet = (
@@ -372,7 +614,34 @@ def main():
                 banner()
                 continue
             if verb == "/mw":
-                console.print(Text(mw.command(tail.strip().lower()), style=mint))
+                console.print(Text(mw.command(tail.strip()), style=mint))
+                continue
+            if cmd in ("/routes", "/discover"):
+                for line, good in (
+                    jinja_proxy.discover_lines()
+                    if cmd == "/discover"
+                    else jinja_proxy.route_lines(jinja_proxy.health())
+                ):
+                    console.print(Text(clean(line), style=mint if good else "yellow"))
+                continue
+            if verb in ("/alt", "/pool"):
+                action, _, rest = tail.strip().partition(" ")
+                lane = "alt_pool" if verb == "/alt" else "astra_pool"
+                do = {
+                    ("/alt", "add"): jinja_proxy.alt_add,
+                    ("/alt", "remove"): jinja_proxy.alt_remove,
+                    ("/alt", "reorder"): jinja_proxy.alt_reorder,
+                    ("/alt", "set"): jinja_proxy.alt_set,
+                    ("/pool", "add-codex"): jinja_proxy.add_codex,
+                    (verb, "preset"): lambda text, pool=lane: jinja_proxy.add_preset(pool, text),
+                }.get((verb, action.lower()))
+                if not do:
+                    raise RuntimeError(
+                        "/alt set <name> <base_url> <model_id> <api_key or env:NAME> "
+                        "[chat_completions|responses]   ·   /pool add-codex <name>   ·   "
+                        "/pool or /alt preset <name> [env:KEY]   ·   /discover"
+                    )
+                console.print(Text(do(rest.strip()), style=mint))
                 continue
             if verb in ("/nb", "/app", "/scan"):
                 code = jinja_local.bridge(
@@ -383,30 +652,61 @@ def main():
                 )
                 continue
             if verb == "/dag":
-                verify_route("chatgpt")
+                lane, effort, spec = jinja_dag.options(tail)
+                effort = effort or state["effort"]
+                if not lane:
+                    verify_route("chatgpt")
+                folder = toolkit.cwd if toolkit else Path.cwd()
                 result = animate(
-                    "Desktop worker",
-                    lambda _, spec=tail, model=state["model"]: jinja_dag.run(
-                        spec, model
+                    f"Worker · {lane} lane" if lane else "Desktop worker",
+                    lambda _, spec=spec, lane=lane, folder=folder: jinja_dag.run(
+                        spec, tabs["chatgpt"]["model"], lane, workspace=folder, **({"effort": effort} if effort else {})
                     ),
                 )
                 console.print(Text(result, style=mint))
                 continue
             if cmd in ("/quit", "/exit"):
                 return
+            if verb in ("/models", "/model") and route in LANES:
+                console.print(
+                    "  This lane only serves gpt-6.3-astra."
+                    if route == "astra" else "  Auto prefers Astra and can send this tab's history to Alt."
+                    if route == "auto"
+                    else "  Set the Alt model with /alt set. See /routes.",
+                    style=mint,
+                )
+                continue
             if cmd.split()[0] in ("/models", "/model"):
                 select_model(route, state, cmd.partition(" ")[2].strip())
                 continue
             if cmd == "/help":
                 console.print(
                     "  /ghost · /devil   Theme    /flag   Replay intro\n"
-                    "  /mw status | on | off | reload | sync-proxy\n"
+                    "  /mw status | on | off | reload | retry on | retry off | sync-proxy\n"
+                    "  /mw alias add FROM TO [--regex] [--both] | alias rm FROM | pattern add REGEX | pattern list\n"
+                    "  /routes   Lane status    /pool add-codex NAME   Add a Codex sign-in\n"
+                    "  /discover   Known routes    /pool preset NAME env:KEY    /alt preset NAME env:KEY\n"
+                    "  /alt preset list    /alt add NAME URL MODEL env:KEY    /alt remove NAME    /alt reorder A,B\n"
+                    "  /alt set NAME BASE_URL MODEL KEY [chat_completions|responses]\n"
                     "  /nb <args> · /app · /scan <args>     Local commands\n"
-                    "  /dag <prompt or spec file>    Desktop worker, verified bundle\n"
-                    "  /dag plan.json    Isolated workers for a dag-packer plan\n"
-                    "  Tab or /switch   Change account without sending your draft\n"
+                    "  /nb check-map    Validate the local worker map offline\n"
+                    "  /nb files    Check local config and private map presence\n"
+                    "  /dag [--lane astra|alt|auto] [--effort LEVEL] <prompt or spec file>    Verified bundle\n"
+                    "  /forge demo | status | resume | verify | rollback · /doctor\n"
+                    "  /dag plan.json    Desktop workers by default. --lane uses isolated proxy workers.\n"
+                    "  /auto   Astra first. May send this tab's history to Alt on interruptions or capacity limits.\n"
+                    "  /plugins   Local tools on all tabs    /desktop   Window controls\n"
+                    "  /projects   Visited and trusted folders    /cd @2   Select    /cd -   Back\n"
+                    "  /pwd  /cd  /ls  /find  /read   Use local paths across folders\n"
+                    '  /plan ["first","second"]   /resume <same plan or task>   /history   Review partial writes first\n'
+                    "  /work <task>   Fresh Codex Desktop task with direct writes in /pwd\n"
+                    '  /edit "path" change   Send one file to this tab for an edit proposal\n'
+                    '  /write "path" text   /append "path" text   /save "path"   Stage a change\n'
+                    "  /diff   /apply   /discard   /undo   Review, save or undo a change\n"
+                    "  Tab, Shift+Tab or /switch   Change tab without sending your draft\n"
+                    "  /effort   Pick a tier    /effort LEVEL   Set    /effort default   Medium\n"
                     "  /models   List models    /model NAME   Select    Alt+Enter   New line\n"
-                    "  /chatgpt   Desktop login     /grants   org_proxy\n"
+                    "  /astra · /alt   Proxy lanes    /chatgpt   Desktop login    /grants   org_proxy\n"
                     "  /new   Reset this conversation     /clear   Clear display\n"
                     "  /retry   Repeat this tab's last prompt     /status   View route\n"
                     "  /flag   Replay intro    /exit   Close Jinja     ↑   Recall this tab's prompts",
@@ -414,7 +714,8 @@ def main():
                 )
                 continue
             if cmd == "/new":
-                state.update(thread=None, last="", turns=0, draft="")
+                state.pop("served", None)
+                state.update(thread=None, history=[], last="", last_answer="", turns=0, draft="")
                 console.print("New conversation.", style=mint)
                 continue
             if cmd == "/flag":
@@ -426,10 +727,17 @@ def main():
                 banner()
                 continue
             if cmd == "/status":
+                if toolkit is None:
+                    toolkit = jinja_dag.Toolkit()
                 console.print(
                     Text(
-                        f"{label}  ·  read-only  ·  {state['turns']} completed turns\n"
-                        f"{ROOT}  ·  jinja_route.ps1",
+                        f"{label}  ·  chat read-only  ·  /apply or /work to write  ·  {state['turns']} completed turns\n"
+                        f"Files, /dag and /work  ·  {toolkit.cwd}\n"
+                        + (
+                            f"{jinja_proxy.BASE}/lanes/{LANES[route]}"
+                            if route in LANES
+                            else f"Chat  ·  {ROOT}  ·  jinja_route.ps1"
+                        ),
                         style=violet,
                     )
                 )
@@ -443,14 +751,31 @@ def main():
                 console.print("Unknown command. Try /help.")
                 continue
             state["last"] = msg
-            state["thread"], answer = animate(
-                label,
-                lambda emit, message=msg, tab=state, account=route: ask(
-                    message, tab["thread"], account, tab["model"], emit
-                ),
-            )
+            via = ""
+            if route in LANES:
+                answer, info = animate(
+                    label,
+                    lambda emit, message=msg, tab=state, lane=LANES[route], auto=route=="auto": ask_lane(
+                        message, tab, lane, emit, on_summary=emit.summary, routing="auto" if auto else "strict"
+                    ),
+                )
+                state["served"] = clean(info["lane"] + " · " + (info.get("model") or state.get("model") or info["route"]))
+                via = "   via " + " · ".join(
+                    filter(None, (info["lane"] + "/" + info["route"], info.get("model"), info["note"]))
+                )
+            else:
+                # A failed resume must never be reused. Restore the handle only on success.
+                prior, state["thread"] = state["thread"], None
+                state["thread"], answer = animate(
+                    label,
+                    lambda emit, message=msg, tab=state, account=route: ask(
+                        message, prior, account, tab["model"], emit,
+                        on_summary=emit.summary, effort=tab["effort"],
+                    ),
+                )
+            state["last_answer"] = answer
             state["turns"] += 1
-            console.print("\n✦ Jinja · " + label, style="bold " + violet)
+            console.print(Text("\n✦ Jinja · " + label + clean(via), style="bold " + violet))
             console.print(Markdown(answer, hyperlinks=False))
             console.print()
         except EOFError:
@@ -458,7 +783,7 @@ def main():
         except KeyboardInterrupt:
             console.print("\nCancelled. /exit to quit.", style="dim")
         except RuntimeError as e:
-            console.print(Text(str(e), style="yellow"))
+            console.print(Text(clean(str(e)), style="yellow"))
         except OSError:
             console.print(
                 "Unable to start or communicate with Codex. Try /retry.", style="yellow"

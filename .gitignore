@@ -16,3 +16,21 @@ config.json
 private_map.json
 runtime.json
 .codex/
+
+# Keep machine-specific state out of every clone.
+.app-profile/
+.backup*/
+.codex*/
+auth.json*
+credentials.json*
+config.toml
+*.key
+*.pem
+*.pfx
+*.log.*
+*.bak.*
+*.backup*
+proxy_routes.json.*
+proxy_usage.json.*
+jinja_middleware.json.*
+.jinja-*

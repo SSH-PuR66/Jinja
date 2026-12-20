@@ -65,6 +65,17 @@ Preamble text goes at the front of your user message. Rules run in order on lite
 - Extra flags accept `--enable` or `--disable` paired with `shell_snapshot`, `multi_agent`, `apps` or `web_search_request`, subject to CLI support.
 - `/mw sync-proxy` stages the outbound rules in `Desktop/sse-dev-proxy/config.local.yaml` under `request_body_transforms.string_replacements`. It leaves unrelated rules alone and never restarts the service. After a restart, proxy replacements are global, case-sensitive and can apply a second time. Keep rules idempotent. Turning local middleware off doesn't remove staged rules until you sync and restart again.
 
+### Astra Local 2.3
+
+Jinja uses a separately installed sse-dev-proxy for lane requests. Set `SSE_PROXY_HOME` to its checkout if it is not beside Jinja. The local client checks for a compatible service before starting a loopback sidecar. It leaves older builds running.
+
+Start with `jinja_middleware.example.json`. Both context cleanup and response retry are off by default. The proxy checks the configured middleware file on every lane request. A change to the proxy code requires a compatible running build.
+
+- Strict routing keeps its lane. Automatic text routing can retry on the configured alternate provider. Enabling original-payload replay shares the original conversation with that provider, including any history removed from the first request.
+- Retry inspects the first 320 characters by default. A structured prefix can commit the stream sooner. Once the client receives output, later interruptions cannot trigger a transparent replacement.
+- `/nb files` checks file presence. `/nb check-map` validates a local map without displaying it. The optional NB application, its workers and personal configuration are separate from this repository.
+- Keep `config.json`, `private_map.json`, `jinja.local.json` and `jinja_middleware.json` local. Never put credentials in a shared example.
+
 ### Local extras
 
 **`/dag`** uses your desktop sign-in even from the other tab. Keep private data out of prompts and specs.

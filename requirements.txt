@@ -1,3 +1,5 @@
 prompt-toolkit>=3.0.50,<4
 rich>=13.9,<16
 PyYAML>=6,<7
+
+psutil>=5.9; sys_platform == "win32"
