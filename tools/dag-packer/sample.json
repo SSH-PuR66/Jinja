@@ -1,0 +1,95 @@
+{
+  "goal": "Count nonblank lines in a local synthetic build log.",
+  "constraints": [
+    "In-memory fixtures only. No external services or real log data."
+  ],
+  "integration_tests": [
+    "Input a followed by LF, space, LF, b yields count 2."
+  ],
+  "inputs": [
+    "text"
+  ],
+  "fields": {
+    "text": {
+      "kind": "string",
+      "meaning": "Synthetic log text"
+    },
+    "lines": {
+      "kind": "array:string",
+      "meaning": "Lines from Python str.splitlines()"
+    },
+    "count": {
+      "kind": "integer",
+      "meaning": "Number of lines nonempty after str.strip()"
+    }
+  },
+  "tasks": [
+    {
+      "id": "count_lines",
+      "reads": [
+        "lines"
+      ],
+      "writes": [
+        "count"
+      ],
+      "work": "Count nonblank lines.",
+      "tests": [
+        {
+          "input": {
+            "lines": [
+              "  ",
+              "\t"
+            ]
+          },
+          "output": {
+            "count": 0
+          }
+        },
+        {
+          "input": {
+            "lines": [
+              "a",
+              " ",
+              "b"
+            ]
+          },
+          "output": {
+            "count": 2
+          }
+        }
+      ]
+    },
+    {
+      "id": "split",
+      "reads": [
+        "text"
+      ],
+      "writes": [
+        "lines"
+      ],
+      "work": "Split text using str.splitlines().",
+      "tests": [
+        {
+          "input": {
+            "text": ""
+          },
+          "output": {
+            "lines": []
+          }
+        },
+        {
+          "input": {
+            "text": "a\n \nb"
+          },
+          "output": {
+            "lines": [
+              "a",
+              " ",
+              "b"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

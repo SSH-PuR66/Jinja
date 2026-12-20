@@ -1,16 +1,30 @@
-<p align="center">
-  <img src="assets/jinja.gif" alt="Jinja’s ghost and devil float over the rooftops at dusk" width="100%">
-</p>
-
 # Jinja
 
 i wanted a ghost in my terminal. then i got tired of opening another window every time i switched accounts.
 
-Jinja runs Codex in Windows Terminal. Hit **Tab** halfway through a sentence to switch accounts. Switch back and your draft is still there.
+**Switch accounts mid-sentence. Come back to the same draft.**
+
+Start a code review in Astra Pool. Press **Tab** to check the Alt Endpoint, then **Tab** again for ChatGPT Direct. Press **Shift+Tab** twice and finish the prompt you started. Your draft stays put until you send it.
+
+![Jinja terminal walkthrough showing a draft in Astra Pool, a switch to Alt Endpoint and ChatGPT Direct, and the original draft restored.](assets/demo.gif)
+
+| Where you want to work | Command | Connection |
+| --- | --- | --- |
+| Astra Pool | `/astra` | GPT-6.3 Astra through the local proxy |
+| Alt Endpoint | `/alt` | Your selected alternate provider |
+| ChatGPT Direct | `/chatgpt` | Your Codex Desktop sign-in |
+| Credit grants | `/grants` | Your organization’s API endpoint |
+
+**Tab** cycles through the first three. Type **`/grants`** to choose the organization account explicitly. Each conversation keeps its own history.
 
 The ghost gets horns when you type `/devil`.
 
-![An animated terminal session at the fictional Acme Lab. Jinja switches to Hellfire, streams a staging review on GPT-6.3 Astra, then runs /dag and /nb status.](assets/demo.gif)
+<details>
+<summary>Meet the mascots</summary>
+
+![Jinja’s ghost and devil above the rooftops at dusk](assets/jinja.gif)
+
+</details>
 
 ## Get it running
 
@@ -32,7 +46,7 @@ The default is **GPT-6.3 Astra**. If it isn't in your local catalog, use `/model
 
 | Type this | What happens |
 | --- | --- |
-| Tab or `/switch` | Swap accounts. Each tab keeps its own draft, conversation and model. |
+| Tab or `/switch` | Cycle through the three main tabs without sending your draft. |
 | `/models` · `/model 2` · `/model default` | See the current catalog, pick by number or reset. |
 | `/ghost` · `/devil` · `/flag` | Change colors and mascot or replay the intro. |
 | Alt+Enter | Add a line without sending. |
@@ -41,9 +55,9 @@ The default is **GPT-6.3 Astra**. If it isn't in your local catalog, use `/model
 
 Chat runs read-only. Jinja uses Codex app-server over stdio and listens for assistant text deltas. You see the latest lines while the mascot moves, then the full Markdown reply. Set `JINJA_NO_ANIMATION=1` for a still mascot.
 
-### The second tab
+### Use organization credits
 
-You can skip this entirely. The grants tab expects the npm Codex CLI, the existing `.codex` home and an `org_proxy` Responses provider at `http://127.0.0.1:8787/v1` using `OPENAI_API_KEY` with `requires_openai_auth` set to false. Jinja checks the route before sending. It doesn't ship a proxy, copy login sessions or silently switch billing sources.
+Type `/grants` when you want to spend organization credits. This route uses the npm Codex CLI, the existing `.codex` home and an `org_proxy` Responses provider at `http://127.0.0.1:8787/v1` using `OPENAI_API_KEY` with `requires_openai_auth` set to false. Jinja checks the route before sending. It doesn't ship a proxy, copy login sessions or silently switch billing sources.
 
 ### Teach it your nicknames
 
@@ -75,6 +89,10 @@ Start with `jinja_middleware.example.json`. Both context cleanup and response re
 - Retry inspects the first 320 characters by default. A structured prefix can commit the stream sooner. Once the client receives output, later interruptions cannot trigger a transparent replacement.
 - `/nb files` checks file presence. `/nb check-map` validates a local map without displaying it. The optional NB application, its workers and personal configuration are separate from this repository.
 - Keep `config.json`, `private_map.json`, `jinja.local.json` and `jinja_middleware.json` local. Never put credentials in a shared example.
+
+### Run a two-stage code review
+
+[The standalone DAG runner](tools/dag-packer/README.md) sends a complete Astra draft to a second local inference endpoint for a rewrite. Run the two-worker example to check the edited files against their contracts. This path is separate from interactive chat and `/dag`.
 
 ### Local extras
 
