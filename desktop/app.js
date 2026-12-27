@@ -45,7 +45,8 @@ function rpc(action,body={},delta) {
   if(!bridge) return reject(new Error("Open Jinja.exe to connect to the desktop service."));
   const id="ui-"+(++seq);
   let timer;
-  if(action!=="chat"&&action!=="workspace") timer=setTimeout(()=>{requestMap.delete(id);reject(new Error("The desktop service did not reply in time."));},action==="start"?35000:14000);
+  const timeout=action==="start"?35000:action==="forge_demo"?25000:14000;
+  if(action!=="chat"&&action!=="workspace") timer=setTimeout(()=>{requestMap.delete(id);reject(new Error("The desktop service did not reply in time."));},timeout);
   requestMap.set(id,{resolve,reject,timer,delta});
   bridge.postMessage({id,action,...body});
  });
