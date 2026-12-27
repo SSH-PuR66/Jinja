@@ -17,6 +17,7 @@ import jinja_chat as chat
 import jinja_dag as dag
 import jinja_middleware as mw
 import jinja_proxy as proxy
+from test_jinja_runtime import summary
 
 
 def row(name, status="ready", **kw):
@@ -28,6 +29,10 @@ class Stub(BaseHTTPRequestHandler):
     def log_message(self, *args): ...
 
     def do_GET(self):
+        if self.path == "/lanes/local/status":
+            lanes = {lane: [{"model": r["model"], "status": r["status"]} for r in rows]
+                     for lane, rows in self.server.health["lanes"].items()}
+            return self.reply(200, summary(lanes=lanes, middleware=self.server.health["middleware"]))
         self.reply(200, self.server.health)
 
     def reply(self, status, data):
@@ -387,6 +392,7 @@ class Lanes(unittest.TestCase):
             mw.command("pattern add (")
         self.assertEqual(mw.load()["response_retry"]["match_patterns"], [])
 
+    @unittest.skipUnless(proxy.PRESETS.is_file(), "optional companion route catalog")
     def test_cloud_operations(self):
         screen, _ = self.session("/alt preset list", "/alt add custom https://first.test/v1 first",
                                  "/alt add xfield https://second.test/v1 second env:SECOND responses",
@@ -398,6 +404,7 @@ class Lanes(unittest.TestCase):
         self.assertEqual(len(proxy.load_routes()["alt_pool"]), 1)
         self.assertEqual(dag.options("--effort high --lane alt spec"), ("alt", "high", "spec"))
 
+    @unittest.skipUnless(proxy.PRESETS.is_file(), "optional companion route catalog")
     def test_presets(self):
         with patch.object(proxy, "has_env", lambda name: name == "OPENROUTER_API_KEY"):
             screen, _ = self.session(
@@ -418,11 +425,16 @@ class Lanes(unittest.TestCase):
         self.assertEqual([(e["name"], e["allow_paid"], e["daily_token_cap"]) for e in saved["astra_pool"]],
                          [("felo", False, 200000), ("azure", True, 250000)])
 
-    def test_the_live_middleware_file_loads(self):
-        live = Path(mw.__file__).with_name("jinja_middleware.json")
-        example = live.with_name("jinja_middleware.example.json")
-        cfg = mw.check(json.loads(example.read_text(encoding="utf8")))
-        self.assertFalse(cfg["response_retry"]["match_patterns"])
+    def test_configured_middleware_loads_without_opening_a_live_profile(self):
+        fixture = Path(mw.__file__).with_name("jinja_middleware.example.json")
+        data = json.loads(fixture.read_text(encoding="utf8"))
+        data.update(system_preamble="Example", context_suffix="Example context")
+        data["response_retry"]["match_patterns"] = [f"sample-{i}" for i in range(5)]
+        mw.CONFIG.write_text(json.dumps(data), encoding="utf8")
+        cfg = mw.load()
+        self.assertEqual(cfg["system_preamble"], "Example")
+        self.assertEqual(cfg["context_suffix"], "Example context")
+        self.assertEqual(cfg["response_retry"]["match_patterns"], data["response_retry"]["match_patterns"])
 
 
 class ToolkitFiles(unittest.TestCase):

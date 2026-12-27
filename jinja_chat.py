@@ -15,6 +15,7 @@ from prompt_toolkit.key_binding import KeyBindings
 from rich.console import Console, Group
 from rich.live import Live
 from rich.markdown import Markdown
+from rich.panel import Panel
 from rich.text import Text
 
 import jinja_dag
@@ -46,7 +47,7 @@ def intro():
     else:
         console.print(flag(0, width, height, mono, devil))
     console.print(
-        "  /devil · /ghost     Tab ⇄ lane     /routes     /help\n", style="dim"
+        "  /devil · /ghost     Tab ⇄ lane     /proxy     /routes     /help\n", style="dim"
     )
 
 
@@ -265,8 +266,7 @@ def provider_label(route, state):
         return TITLES[route] + " · " + state.get("served", "gpt-6.3-astra")
     if route == "astra":
         return TITLES[route]
-    model = jinja_proxy.active_alt() if route == "alt" else state["model"]
-    return TITLES[route] + " · " + clean(model or "not set, see /alt set")
+    return TITLES[route] + " · " + clean(state["model"] or "see /routes")
 
 
 def decode_reply(out, err, code, thread):
@@ -466,7 +466,46 @@ def edit_file(toolkit, tail, route, state):
     return "Via " + served + "\n" + toolkit.stage_edit(path, original, replacement)
 
 
-def main():
+def proxy_overview(snapshot, *, expanded=False, started=False):
+    """Render local availability only. Never echo endpoints from route configuration."""
+    name = snapshot.url.removeprefix("http://")
+    line = Text()
+    if not snapshot.ok:
+        line.append(f"  ○ SSE  {name}  ·  {snapshot.problem}", style="yellow")
+        if snapshot.problem == "Offline":
+            line.append("  ·  Run jinja up", style="dim")
+        console.print(line)
+        return
+    line.append("● SSE", style="bold " + mint)
+    line.append(f"  {name}", style="bold")
+    if started:
+        line.append("  started", style=mint)
+    line.append(f"  ·  {snapshot.latency_ms} ms local", style="dim")
+    counts = Text()
+    for lane, label in (("astra_pool", "Astra"), ("alt_pool", "Alt")):
+        rows = snapshot.rows(lane)
+        ready = sum(row["status"] == "ready" for row in rows)
+        if counts.plain:
+            counts.append("  ·  ", style="dim")
+        counts.append(f"{label} {ready}/{len(rows)} ready", style=mint if ready else "yellow")
+        if expanded:
+            for state, hint in (("cooldown", "cooling down"), ("unchecked", "unchecked")):
+                n = sum(row["status"] == state for row in rows)
+                if n:
+                    counts.append(f" ({n} {hint})", style="dim")
+    if not expanded:
+        console.print(Text("  ") + line + Text("  ·  ", style="dim") + counts)
+        return
+    line.append("\n")
+    line.append_text(counts)
+    if any(row["status"] == "cooldown" for lane in ("astra_pool", "alt_pool") for row in snapshot.rows(lane)):
+        line.append("\nUse /routes in Jinja for cooldown times.", style="dim")
+    line.append("\nStrict routing  ·  Isolated workers  ·  Header policy verified", style=violet)
+    line.append("\nLocal checks only. No provider request sent.", style="dim")
+    console.print(Panel(line, title="Jinja + SSE", title_align="left", border_style=violet, width=76))
+
+
+def main(snapshot=None, *, started=False):
     global mint, violet, devil
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -486,6 +525,18 @@ def main():
         }
         for key in TITLES
     }
+
+    def refresh(info=None, *, expanded=False):
+        try:
+            info = info or jinja_proxy.status()
+            tabs["alt"]["model"] = jinja_proxy.active_alt(info)
+            proxy_overview(info, expanded=expanded, started=started and info is snapshot)
+            return info
+        except RuntimeError as exc:
+            console.print(Text(clean(str(exc)), style="yellow"))
+            return None
+
+    refresh(snapshot)
     route = TABS[0]
     step = [1]
     if sys.stdin.isatty() and sys.stdout.isatty():
@@ -553,6 +604,8 @@ def main():
                 else:
                     route = TABS[0]
                 step[0] = 1
+                if route == "alt":
+                    tabs["alt"]["model"] = jinja_proxy.active_alt()
                 banner()
                 continue
             verb, _, tail = msg.lstrip().partition(" ")
@@ -616,6 +669,9 @@ def main():
             if verb == "/mw":
                 console.print(Text(mw.command(tail.strip()), style=mint))
                 continue
+            if cmd == "/proxy":
+                refresh(expanded=True)
+                continue
             if cmd in ("/routes", "/discover"):
                 for line, good in (
                     jinja_proxy.discover_lines()
@@ -642,6 +698,7 @@ def main():
                         "/pool or /alt preset <name> [env:KEY]   ·   /discover"
                     )
                 console.print(Text(do(rest.strip()), style=mint))
+                tabs["alt"]["model"] = jinja_proxy.active_alt()
                 continue
             if verb in ("/nb", "/app", "/scan"):
                 code = jinja_local.bridge(
@@ -682,6 +739,7 @@ def main():
             if cmd == "/help":
                 console.print(
                     "  /ghost · /devil   Theme    /flag   Replay intro\n"
+                    "  /proxy   Local service, ready routes and latency    /status   Current tab\n"
                     "  /mw status | on | off | reload | retry on | retry off | sync-proxy\n"
                     "  /mw alias add FROM TO [--regex] [--both] | alias rm FROM | pattern add REGEX | pattern list\n"
                     "  /routes   Lane status    /pool add-codex NAME   Add a Codex sign-in\n"
@@ -729,15 +787,20 @@ def main():
             if cmd == "/status":
                 if toolkit is None:
                     toolkit = jinja_dag.Toolkit()
+                if route in LANES:
+                    info = refresh()
+                    label = provider_label(route, state)
+                    detail = (f"{info.url}/lanes/{LANES[route]}" if info and info.ok
+                              else f"{LANES[route]}  ·  No verified proxy")
+                elif route == "grants":
+                    detail = "Codex CLI  ·  org_proxy  ·  http://127.0.0.1:8787/v1"
+                else:
+                    detail = "Codex Desktop  ·  ChatGPT Direct"
                 console.print(
                     Text(
                         f"{label}  ·  chat read-only  ·  /apply or /work to write  ·  {state['turns']} completed turns\n"
                         f"Files, /dag and /work  ·  {toolkit.cwd}\n"
-                        + (
-                            f"{jinja_proxy.BASE}/lanes/{LANES[route]}"
-                            if route in LANES
-                            else f"Chat  ·  {ROOT}  ·  jinja_route.ps1"
-                        ),
+                        + detail,
                         style=violet,
                     )
                 )
@@ -790,5 +853,62 @@ def main():
             )
 
 
+def cli(args):
+    if not args:
+        main()
+        return 0
+    if args in (["--help"], ["-h"], ["help"]):
+        console.print(Text(
+            "jinja                 Open the terminal\n"
+            "jinja desktop         Open the Windows control panel\n"
+            "jinja up              Start or reuse SSE on 8787 and open chat\n"
+            "jinja status [--json] Check local availability without starting services\n"
+            "jinja routes          Inspect routes and cooldown times\n"
+            "jinja doctor          Check local dependencies"
+        ))
+        return 0
+    try:
+        if args == ["desktop"]:
+            exe = ROOT / "bin" / "Jinja.exe"
+            if not exe.is_file():
+                console.print("Build the desktop app with setup-desktop.ps1 first.", style="yellow")
+                return 1
+            try:
+                os.startfile(str(exe), cwd=str(Path.cwd()))
+            except OSError:
+                console.print("Could not open Jinja Desktop. Check the installed runtime.", style="yellow")
+                return 1
+            return 0
+        if args == ["doctor"]:
+            import forge
+            print(forge.command(Path.cwd(), "doctor"))
+            return 0
+        if args in (["status"], ["--status"], ["status", "--json"], ["routes"]):
+            info = jinja_proxy.status()
+            if args == ["status", "--json"]:
+                print(json.dumps({
+                    "online": info.ok, "endpoint": info.url, "problem": info.problem,
+                    "latency_ms": info.latency_ms if info.ok else None,
+                    "lanes": {lane: {"ready": sum(r["status"] == "ready" for r in info.rows(lane)),
+                                     "total": len(info.rows(lane))}
+                              for lane in ("astra_pool", "alt_pool")},
+                }))
+            elif args == ["routes"] and info.ok:
+                for line, good in jinja_proxy.route_lines(jinja_proxy.health()):
+                    console.print(Text(clean(line), style=mint if good else "yellow"))
+            else:
+                proxy_overview(info, expanded=True)
+            return 0 if info.ok else 1
+        if args == ["up"]:
+            with jinja_proxy.paired_session() as (info, started):
+                main(info, started=started)
+            return 0
+    except RuntimeError as exc:
+        console.print(Text(clean(str(exc)), style="yellow"))
+        return 1
+    console.print("Use jinja help for available commands.", style="yellow")
+    return 2
+
+
 if __name__ == "__main__":
-    main()
+    raise SystemExit(cli(sys.argv[1:]))

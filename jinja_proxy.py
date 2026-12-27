@@ -1,6 +1,8 @@
 """Jinja's client for the two lanes of sse-dev-proxy, and for its route registry."""
 
 import http.client
+from contextlib import contextmanager
+from datetime import datetime
 import jinja_effort
 import jinja_runtime
 import json
@@ -17,6 +19,7 @@ from urllib.parse import urlsplit
 from jinja_stream import Summary, command
 
 BASE = os.getenv("JINJA_PROXY_URL", "http://127.0.0.1:8787")
+_paired = False
 from jinja_runtime import proxy_home
 ROUTES = proxy_home() / "proxy_routes.json"
 PRESETS = proxy_home() / "sse_dev_proxy/route_presets.json"
@@ -44,8 +47,51 @@ def astra_model(model):
     return isinstance(model,str) and bool(re.fullmatch(r"(?:[a-z0-9.-]+[./])?gpt-6\.3-astra(?::batch|-\d{4}-\d\d-\d\d)?", model, re.I))
 
 
+def _automatic():
+    return BASE == jinja_runtime.LEGACY and not os.getenv("JINJA_PROXY_URL")
+
+
+def pin_primary():
+    """Restrict this process to the CLI's verified loopback service without starting it."""
+    global _paired
+    _paired = True
+
+
+@contextmanager
+def paired_session():
+    """Keep all chat and worker threads on the verified primary for the lifetime of 'up'."""
+    global _paired
+    ready = jinja_runtime.ensure_primary()
+    previous, _paired = _paired, True
+    try:
+        yield ready
+    finally:
+        _paired = previous
+
+
 def endpoint():
-    return jinja_runtime.resolve() if BASE == jinja_runtime.LEGACY and not os.getenv("JINJA_PROXY_URL") else BASE
+    if _paired:
+        info = status()
+        if not info.ok:
+            raise ProxyError(f"Port 8787 · {info.problem}. Use /proxy to check again.", "offline")
+        return jinja_runtime.LEGACY
+    return jinja_runtime.resolve() if _automatic() else BASE
+
+
+def status():
+    """Safe to use at the prompt, even when the service is offline."""
+    if _paired:
+        return jinja_runtime.local_status(jinja_runtime.LEGACY)
+    if _automatic():
+        return jinja_runtime.current()
+    return jinja_runtime.local_status(BASE, headers=headers())
+
+
+def _address(conn):
+    if conn.host in ("127.0.0.1", "localhost", "::1"):
+        host = "[::1]" if conn.host == "::1" else conn.host
+        return f"{host}:{conn.port}"
+    return "the configured endpoint"
 
 
 def connect(timeout):
@@ -76,19 +122,20 @@ def health(timeout=5):
             raise failure(response.status, raw)
         return json.loads(raw)
     except (OSError, http.client.HTTPException, ValueError):
-        raise ProxyError(f"Proxy not reachable at {BASE}.", "offline") from None
+        raise ProxyError(f"Proxy not reachable at {_address(conn)}.", "offline") from None
     finally:
         conn.close()
 
 
-def active_alt():
+def active_alt(snapshot=None):
     """The model the Alt tab would use right now, or None."""
     try:
-        rows = health(0.6)["lanes"]["alt_pool"]
-    except RuntimeError:
+        snapshot = snapshot or status()
+        rows = snapshot.rows("alt_pool")
+        ready = [r for r in rows if r["status"] == "ready"] or rows
+        return ready[0]["model"] if ready else None
+    except (RuntimeError, OSError, ValueError, TypeError, KeyError, AttributeError):
         return None
-    ready = [r for r in rows if r["status"] == "ready"] or rows
-    return ready[0]["model"] if ready else None
 
 
 def stream(
@@ -162,7 +209,7 @@ def stream(
                     if data:
                         enqueue(json.loads(data))
         except ConnectionRefusedError:
-            enqueue(ProxyError(f"Proxy not reachable at {BASE}.", "offline"))
+            enqueue(ProxyError(f"Proxy not reachable at {_address(conn)}.", "offline"))
         except (OSError, http.client.HTTPException, ValueError, AttributeError):
             enqueue(ProxyError("Connection to the proxy was lost. Use /retry.", "transport"))
         finally:
@@ -513,6 +560,23 @@ def discover_lines():
     return lines
 
 
+def cooldown_label(row):
+    seconds = row.get("cooldown_seconds")
+    if type(seconds) is not int or seconds <= 0:
+        return ""
+    if seconds < 120:
+        return f" {seconds}s"
+    hours, minutes = divmod((seconds + 59) // 60, 60)
+    wait = f" {hours}h {minutes:02d}m" if hours else f" {minutes}m"
+    try:
+        until = datetime.fromisoformat(row.get("cooldown_until", ""))
+        if until.tzinfo is not None:
+            wait += f" · until {until.astimezone():%b %d %H:%M:%S} local"
+    except (TypeError, ValueError, OverflowError, OSError):
+        pass
+    return wait
+
+
 def route_lines(data):
     """Plain (text, healthy) lines for /routes."""
     lines = []
@@ -523,7 +587,7 @@ def route_lines(data):
         for r in rows:
             cap = f" / {r['daily_token_cap']:,}" if r["daily_token_cap"] else ""
             used = "?" if r["tokens_today"] is None else f"{r['tokens_today']:,}"
-            wait = f" {r['cooldown_seconds']}s" if r["cooldown_seconds"] else ""
+            wait = cooldown_label(r)
             lines.append(
                 (
                     (f"    {'●' if r['status'] == 'ready' else '○'} {r['name']}   {r['type']}"

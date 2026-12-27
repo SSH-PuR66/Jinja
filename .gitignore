@@ -34,3 +34,15 @@ proxy_routes.json.*
 proxy_usage.json.*
 jinja_middleware.json.*
 .jinja-*
+bin/
+dist/
+.pytest_cache/
+*.local.json
+*.user
+*.local.yaml
+*.zip
+*.tmp
+*.exe
+*.dll
+.webview*/
+.build/

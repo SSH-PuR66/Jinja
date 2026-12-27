@@ -67,6 +67,7 @@ def stop(proc):
             ],
             capture_output=True,
             check=False,
+            creationflags=getattr(sp, "CREATE_NO_WINDOW", 0),
         )
 
 
@@ -87,6 +88,7 @@ def stream(route, model, prompt, thread, extra, emit, failure, *, on_summary=Non
         command(route, model) + ["-Stream", "-Effort", effort] + (["-Workspace"] if workspace else []),
         cwd=workspace or ROOT,
         env=env,
+        creationflags=getattr(sp, "CREATE_NO_WINDOW", 0),
         stdin=sp.PIPE,
         stdout=sp.PIPE,
         stderr=sp.PIPE,

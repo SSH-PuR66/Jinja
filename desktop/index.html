@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Jinja Desktop</title>
+  <link rel="icon" href="media/jinja.ico">
+  <link rel="stylesheet" href="ui.css">
+  <script src="icons.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <aside class="rail">
+    <div class="brand"><span><img class="mascot" src="media/ghost.png" alt=""></span>Jinja <small>Desktop</small></div>
+    <button class="command" data-act="palette"><i data-icon="search"></i>Commands<kbd>Ctrl K</kbd></button>
+    <nav aria-label="Workspace">
+      <span class="caption">Workspace</span>
+      <button data-page="overview"><i data-icon="grid"></i>Overview</button>
+      <button data-page="chat"><i data-icon="chat"></i>Chat<span id="chat-live"></span></button>
+      <button data-page="routes"><i data-icon="route"></i>Routes</button>
+      <button data-page="tools"><i data-icon="box"></i>Tools</button>
+      <span class="caption">System</span>
+      <button data-page="diagnostics"><i data-icon="pulse"></i>Diagnostics</button>
+      <button data-page="settings"><i data-icon="tune"></i>Settings</button>
+    </nav>
+    <div class="spacer"></div>
+    <div class="workspace">
+      <span class="caption">CLI workspace</span>
+      <button data-act="workspace" title="Choose a working folder"><i data-icon="folder"></i><strong id="directory">Select folder</strong><i data-icon="swap"></i></button>
+    </div>
+    <div class="rail-foot"><span id="rail-state"><b class="dot"></b>Connecting</span><button data-act="palette" class="iconbtn" title="Help and keyboard shortcuts" aria-label="Help and keyboard shortcuts"><i data-icon="help"></i></button></div>
+  </aside>
+  <div class="main">
+    <header>
+      <h1 id="page-title">Control panel</h1>
+      <div class="spacer"></div>
+      <button class="iconbtn" id="refresh" data-act="refresh" title="Refresh status · Ctrl R" aria-label="Refresh status"><i data-icon="refresh"></i></button>
+      <button class="btn" data-act="terminal"><i data-icon="terminal"></i>Open CLI</button>
+      <button class="btn primary" id="header-action" data-page="chat"><i data-icon="chat"></i>Open chat</button>
+    </header>
+    <main id="content" tabindex="-1">
+      <div class="empty"><img class="mascot" src="media/ghost.png" alt=""><h2>Connecting to Jinja…</h2></div>
+    </main>
+  </div>
+  <dialog id="command-dialog" aria-label="Command palette">
+    <div class="search"><i data-icon="search"></i><input id="search" placeholder="Search commands or switch tabs" aria-label="Search commands" autocomplete="off"><kbd>Esc</kbd></div>
+    <div id="results"></div><footer>↑ ↓ &nbsp; Navigate &nbsp; &nbsp; Enter &nbsp; Select</footer>
+  </dialog>
+  <dialog id="confirm" aria-label="Clear this conversation">
+    <h2>Start a fresh conversation?</h2>
+    <p id="confirm-message"></p>
+    <div class="row end"><button class="btn" data-act="dismiss">Cancel</button><button class="btn primary" data-act="clear">Clear chat</button></div>
+  </dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
